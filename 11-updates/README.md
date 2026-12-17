@@ -135,6 +135,41 @@ kubectl delete pod curlbox --ignore-not-found
 2. При помощи разных ConfigMap сделать две версии приложения — веб-страницы.
 3. С помощью ingress создать канареечный деплоймент, чтобы можно было часть трафика перебросить на разные версии приложения.
 
+### Решение
+
+В кластере не было Ingress-контроллера, Service сам долю трафика не делит. Ставлю ingress-nginx. Это под с nginx, который читает объекты Ingress. Снаружи у него Service типа NodePort: облачного балансировщика нет, порт открывается на нодах.
+
+Манифест контроллера в репозиторий не кладу, он чужой и большой. Беру выпуск контроллера v1.15.1 для установки без балансировщика:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/baremetal/deploy.yaml
+kubectl rollout status deploy/ingress-nginx-controller -n ingress-nginx
+```
+
+![](img/img-03-01.png)
+
+Контроллер встал: объекты ingress-nginx созданы, выкат Deployment завершился.
+
+Дальше два приложения в namespace `canary`. У каждого свой ConfigMap со страницей: у одного в ответе слово `stable`, у другого `canary`. Страница монтируется в `/usr/share/nginx/html`, поэтому по тексту ответа видно, какая версия ответила. У каждого Deployment свой Service. Манифест: `02-canary.yaml`.
+
+Ingress два, хост один и тот же, `canary.local`. Основной ведёт на `stable`. Второй помечен аннотациями `canary: true` и `canary-weight: 50`: контроллер отправляет около половины запросов на Service `canary`, остальные остаются на `stable`.
+
+```bash
+kubectl apply -f 02-canary.yaml
+kubectl get pods -n canary
+NODEPORT=$(kubectl get svc -n ingress-nginx ingress-nginx-controller -o jsonpath='{.spec.ports[?(@.port==80)].nodePort}')
+echo "nodeport=$NODEPORT"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  curl -sS -m 3 -H "Host: canary.local" "http://192.168.100.164:${NODEPORT}/"
+done
+```
+
+![](img/img-03-02.png)
+
+![](img/img-03-03.png)
+
+Оба пода `Running`. NodePort контроллера для порта 80 — `30090`. Десять запросов на `192.168.100.164` с заголовком `Host: canary.local` вернули и `stable`, и `canary`. Адрес ноды любой из `.161`–`.167`, NodePort слушает на всех.
+
 ### Правила приёма работы
 
 1. Домашняя работа оформляется в своем Git-репозитории в файле README.md. Выполненное домашнее задание пришлите ссылкой на .md-файл в вашем репозитории.
